@@ -1,0 +1,213 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MCN - شبكة التواصل اللامركزية</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.socket.io/4.5.4/socket.io.min.js"></script>
+  <style>
+    body { font-family: 'Segoe UI', Tahoma, sans-serif; }
+    .scrollbar-thin::-webkit-scrollbar { width: 6px; }
+    .scrollbar-thin::-webkit-scrollbar-thumb { background: #4b5563; border-radius: 3px; }
+  </style>
+</head>
+<body class="bg-gray-900 text-gray-100">
+
+  <!-- شاشة المصادقة -->
+  <div id="authScreen" class="min-h-screen flex items-center justify-center p-4">
+    <div class="bg-gray-800 rounded-2xl p-8 max-w-md w-full shadow-2xl">
+      <h1 class="text-4xl font-bold text-center mb-2 text-blue-400">MCN</h1>
+      <p class="text-center text-gray-400 mb-6">شبكة التواصل اللامركزية</p>
+      <div class="space-y-3">
+        <input id="authUsername" type="text" placeholder="اسم المستخدم" class="w-full bg-gray-700 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <input id="authPassword" type="password" placeholder="كلمة المرور" class="w-full bg-gray-700 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500">
+        <button onclick="login()" class="w-full bg-blue-600 hover:bg-blue-700 py-3 rounded-lg font-bold">دخول</button>
+        <button onclick="register()" class="w-full bg-gray-700 hover:bg-gray-600 py-3 rounded-lg font-bold">إنشاء حساب جديد</button>
+      </div>
+      <div id="authError" class="text-red-400 text-sm mt-3 text-center hidden"></div>
+    </div>
+  </div>
+
+  <!-- التطبيق الرئيسي -->
+  <div id="mainApp" class="hidden h-screen flex overflow-hidden">
+    <div class="w-20 bg-gray-950 flex flex-col items-center py-4 gap-4 border-l border-gray-800">
+      <div id="serversList" class="flex flex-col gap-3 flex-1"></div>
+      <button onclick="showNotification('قريباً: إنشاء سيرفر')" class="w-12 h-12 rounded-2xl bg-gray-700 hover:bg-green-600 hover:rounded-xl flex items-center justify-center text-2xl">+</button>
+    </div>
+
+    <div class="w-64 bg-gray-800 flex flex-col">
+      <div class="h-16 border-b border-gray-900 flex items-center px-4 font-bold"><span id="currentServerName">MCN</span></div>
+      <div id="channelsList" class="flex-1 overflow-y-auto p-2 scrollbar-thin"></div>
+      <button onclick="switchTab('wallet')" class="m-2 bg-purple-600 hover:bg-purple-700 py-2 rounded-lg font-bold">💰 المحفظة</button>
+    </div>
+
+    <div class="flex-1 flex flex-col bg-gray-700">
+      <div class="h-14 bg-gray-800 border-b border-gray-900 flex items-center px-4 gap-4">
+        <button onclick="switchTab('chat')" id="tabChat" class="px-4 py-2 rounded-lg font-semibold hover:bg-gray-700">💬 الدردشة</button>
+        <button onclick="switchTab('home')" id="tabHome" class="px-4 py-2 rounded-lg font-semibold hover:bg-gray-700">🏠 الرئيسية</button>
+        <button onclick="switchTab('wallet')" id="tabWallet" class="px-4 py-2 rounded-lg font-semibold hover:bg-gray-700">💰 المحفظة</button>
+        <button onclick="switchTab('settings')" id="tabSettings" class="px-4 py-2 rounded-lg font-semibold hover:bg-gray-700">⚙️ الإعدادات</button>
+        <div class="mr-auto flex items-center gap-3">
+          <span class="text-sm text-gray-400">الرصيد:</span>
+          <span id="topBalance" class="font-bold text-yellow-400">0</span>
+          <button onclick="logout()" class="text-xs text-gray-400 hover:text-red-400">خروج</button>
+        </div>
+      </div>
+      <div id="contentArea" class="flex-1 overflow-hidden"></div>
+    </div>
+  </div>
+
+  <div id="notification" class="fixed top-4 left-4 bg-green-500 text-white px-6 py-3 rounded-lg shadow-lg z-50 hidden"></div>
+
+  <script>
+    let currentUser = null, currentServer = null, currentChannel = null, servers = [], channels = [];
+    const socket = io();
+
+    async function register() {
+      const username = document.getElementById('authUsername').value;
+      const password = document.getElementById('authPassword').value;
+      if (!username || !password) return showAuthError('أدخل جميع البيانات');
+      const res = await fetch('/api/register', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username, password}) });
+      const data = await res.json();
+      if (data.error) return showAuthError(data.error);
+      showNotification('✅ تم إنشاء الحساب! لديك 100 نقطة ترحيبية');
+      await login();
+    }
+
+    async function login() {
+      const username = document.getElementById('authUsername').value;
+      const password = document.getElementById('authPassword').value;
+      if (!username || !password) return showAuthError('أدخل جميع البيانات');
+      const res = await fetch('/api/login', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({username, password}) });
+      const data = await res.json();
+      if (data.error) return showAuthError(data.error);
+      currentUser = data;
+      document.getElementById('authScreen').classList.add('hidden');
+      document.getElementById('mainApp').classList.remove('hidden');
+      document.getElementById('topBalance').textContent = data.balance;
+      await loadServers();
+      switchTab('chat');
+    }
+
+    function logout() { currentUser = null; location.reload(); }
+    function showAuthError(m){ const e=document.getElementById('authError'); e.textContent=m; e.classList.remove('hidden'); setTimeout(()=>e.classList.add('hidden'),3000); }
+
+    async function loadServers() {
+      const res = await fetch('/api/servers'); const d = await res.json();
+      servers = d.servers; channels = d.channels; renderServers();
+      if (servers.length) selectServer(servers[0].id);
+    }
+    function renderServers() {
+      document.getElementById('serversList').innerHTML = servers.map(s => `
+        <button onclick="selectServer(${s.id})" class="w-12 h-12 rounded-2xl ${currentServer?.id===s.id?'rounded-xl bg-blue-600':'bg-gray-700'} hover:rounded-xl hover:bg-blue-600 flex items-center justify-center text-xl font-bold" title="${s.name}">${s.icon}</button>
+      `).join('');
+    }
+    function selectServer(id) {
+      currentServer = servers.find(s=>s.id===id);
+      document.getElementById('currentServerName').textContent = currentServer.name;
+      renderServers(); renderChannels();
+      const tc = channels.filter(c=>c.server_id===id && c.type==='text');
+      if (tc.length) selectChannel(tc[0].id);
+    }
+    function renderChannels() {
+      const tc = channels.filter(c=>c.server_id===currentServer.id && c.type==='text');
+      document.getElementById('channelsList').innerHTML = `<div class="text-xs font-semibold text-gray-400 uppercase mb-2 px-2">القنوات النصية</div>` + tc.map(c=>`
+        <button onclick="selectChannel(${c.id})" class="w-full flex items-center gap-2 px-2 py-2 rounded mb-1 text-sm ${currentChannel?.id===c.id?'bg-gray-700 text-white':'text-gray-400 hover:bg-gray-700'}"># ${c.name}</button>
+      `).join('');
+    }
+    async function selectChannel(id) { currentChannel = channels.find(c=>c.id===id); renderChannels(); await loadMessages(); }
+
+    async function loadMessages() {
+      const res = await fetch(`/api/messages/${currentChannel.id}`); const d = await res.json();
+      renderMessages(d.messages); socket.emit('join_channel', currentChannel.id);
+    }
+    function renderMessages(msgs) {
+      document.getElementById('contentArea').innerHTML = `
+        <div class="flex flex-col h-full">
+          <div class="h-14 border-b border-gray-900 flex items-center px-4 font-bold gap-2"><span class="text-gray-400">#</span>${currentChannel.name}</div>
+          <div id="messagesList" class="flex-1 overflow-y-auto p-4 space-y-3 scrollbar-thin">
+            ${msgs.length===0?'<p class="text-center text-gray-500 mt-10">لا توجد رسائل بعد. كن أول من يرسل!</p>':''}
+            ${msgs.map(m=>`
+              <div class="flex gap-3 hover:bg-gray-800/50 p-2 rounded">
+                <div class="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold flex-shrink-0">${m.username[0].toUpperCase()}</div>
+                <div class="flex-1"><div class="flex items-baseline gap-2"><span class="font-bold text-white">${m.username}</span><span class="text-xs text-gray-400">${new Date(m.created_at).toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})}</span></div><p class="text-gray-300 mt-1">${m.content}</p></div>
+              </div>`).join('')}
+          </div>
+          <div class="p-4 border-t border-gray-900"><form onsubmit="sendMessage(event)" class="flex gap-2">
+            <input id="messageInput" type="text" placeholder="اكتب رسالة في #${currentChannel.name}" class="flex-1 bg-gray-600 rounded-lg px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500">
+            <button type="submit" class="bg-blue-600 hover:bg-blue-700 px-6 rounded-lg font-bold">إرسال</button>
+          </form></div>
+        </div>`;
+      scrollBottom();
+    }
+    function sendMessage(e){ e.preventDefault(); const i=document.getElementById('messageInput'); const c=i.value.trim(); if(!c)return; socket.emit('send_message',{channelId:currentChannel.id,userId:currentUser.userId,username:currentUser.username,content:c}); i.value=''; }
+    socket.on('receive_message', (msg) => {
+      if (currentChannel && msg.channel_id===currentChannel.id) {
+        const l=document.getElementById('messagesList'); if(!l)return;
+        l.insertAdjacentHTML('beforeend', `<div class="flex gap-3 hover:bg-gray-800/50 p-2 rounded"><div class="w-10 h-10 rounded-full bg-gradient-to-br from-blue-500 to-purple-600 flex items-center justify-center font-bold flex-shrink-0">${msg.username[0].toUpperCase()}</div><div class="flex-1"><div class="flex items-baseline gap-2"><span class="font-bold text-white">${msg.username}</span><span class="text-xs text-gray-400">${new Date(msg.created_at).toLocaleTimeString('ar-EG',{hour:'2-digit',minute:'2-digit'})}</span></div><p class="text-gray-300 mt-1">${msg.content}</p></div></div>`);
+        scrollBottom();
+      }
+    });
+    function scrollBottom(){ setTimeout(()=>{const l=document.getElementById('messagesList'); if(l)l.scrollTop=l.scrollHeight;},50); }
+
+    function switchTab(tab) {
+      ['chat','home','wallet','settings'].forEach(t=>{ const b=document.getElementById('tab'+t.charAt(0).toUpperCase()+t.slice(1)); if(b)b.classList.toggle('bg-gray-700',t===tab); });
+      const a=document.getElementById('contentArea');
+      if(tab==='chat'){ if(currentChannel) loadMessages(); }
+      else if(tab==='home'){ a.innerHTML=`<div class="p-8 overflow-y-auto h-full"><h1 class="text-3xl font-bold mb-6">🏠 الرئيسية</h1><div class="grid gap-4 md:grid-cols-2">
+        <div class="bg-gray-800 p-6 rounded-xl"><h2 class="text-xl font-bold mb-2">📰 آخر الأخبار</h2><p class="text-gray-400">مرحباً بك في MCN.</p></div>
+        <div class="bg-gray-800 p-6 rounded-xl"><h2 class="text-xl font-bold mb-2">🎉 مكافأة الترحيب</h2><p class="text-gray-400">حصلت على 100 نقطة مجانية!</p></div>
+        <div class="bg-gray-800 p-6 rounded-xl"><h2 class="text-xl font-bold mb-2">💡 كيف تعمل النقاط؟</h2><p class="text-gray-400">100 نقطة = 1 دولار. ادفع بالبتكوين.</p></div>
+        <div class="bg-gray-800 p-6 rounded-xl"><h2 class="text-xl font-bold mb-2">🔒 الخصوصية أولاً</h2><p class="text-gray-400">مشروع مفتوح المصدر، لا تتبع.</p></div></div></div>`; }
+      else if(tab==='wallet'){ renderWallet(); }
+      else if(tab==='settings'){ a.innerHTML=`<div class="p-8 overflow-y-auto h-full"><h1 class="text-3xl font-bold mb-6">⚙️ الإعدادات</h1><div class="bg-gray-800 p-6 rounded-xl space-y-4 max-w-2xl"><div><label class="text-sm text-gray-400">اسم المستخدم</label><p class="text-lg font-bold">${currentUser.username}</p></div><div><label class="text-sm text-gray-400">المعرف</label><p class="text-lg font-bold">#${currentUser.userId}</p></div></div></div>`; }
+    }
+
+    async function renderWallet() {
+      const res = await fetch(`/api/balance/${currentUser.userId}`); const d = await res.json();
+      currentUser.balance = d.balance; document.getElementById('topBalance').textContent = d.balance;
+      document.getElementById('contentArea').innerHTML = `<div class="p-6 overflow-y-auto h-full"><div class="max-w-3xl mx-auto">
+        <div class="bg-gradient-to-r from-purple-600 to-blue-600 text-white p-8 rounded-2xl shadow-xl mb-6"><p class="text-sm opacity-80">رصيدك الحالي</p><h2 class="text-5xl font-bold mt-2">${d.balance.toLocaleString()}</h2><p class="text-sm mt-1 opacity-80">نقطة (≈ $${(d.balance/100).toFixed(2)})</p>
+          <div class="flex gap-3 mt-6"><button onclick="showPurchaseModal()" class="flex-1 bg-white text-purple-600 py-3 rounded-xl font-bold">💳 شراء نقاط (BTC)</button><button onclick="showGiftModal()" class="flex-1 bg-purple-800 text-white py-3 rounded-xl font-bold">🎁 إرسال هدية</button></div></div>
+        <h3 class="text-xl font-bold mb-4">✨ الميزات المميزة</h3><div class="grid gap-3">
+        ${[{n:'إيموجي مخصص',i:'😀',c:50,d:7,ds:'أضف إيموجي خاص بك'},{n:'صورة متحركة',i:'🎬',c:100,d:30,ds:'اجعل صورتك متحركة'},{n:'شارة ذهبية',i:'🏆',c:200,d:365,ds:'شارة بجانب اسمك'}].map(f=>`
+          <div class="bg-gray-800 border border-gray-700 rounded-xl p-4 flex items-center justify-between"><div class="flex items-center gap-4"><div class="text-4xl">${f.i}</div><div><h4 class="font-bold text-lg">${f.n}</h4><p class="text-sm text-gray-400">${f.ds}</p><p class="text-xs text-gray-500 mt-1">المدة: ${f.d} يوم</p></div></div><button onclick="purchaseFeature('${f.n}',${f.c},${f.d})" class="bg-purple-600 hover:bg-purple-700 text-white px-6 py-2 rounded-lg font-bold">${f.c} نقطة</button></div>`).join('')}
+        </div></div></div>`;
+    }
+
+    async function showPurchaseModal() {
+      const m=document.createElement('div'); m.id='purchaseModal'; m.className='fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4';
+      m.innerHTML=`<div class="bg-gray-800 rounded-2xl p-6 max-w-md w-full"><h3 class="text-2xl font-bold mb-4">💳 شراء نقاط بالبتكوين</h3><div class="space-y-3">
+        ${[{d:1,p:100},{d:5,p:550,b:'+50 مجاناً'},{d:10,p:1200,b:'+200 مجاناً'}].map(x=>`<button onclick="createBTCPayment(${x.d},${x.p})" class="w-full bg-gray-700 hover:bg-gray-600 p-4 rounded-xl flex justify-between"><div><p class="text-2xl font-bold">${x.p} نقطة</p>${x.b?`<p class="text-sm text-green-400">${x.b}</p>`:''}</div><p class="text-xl font-bold text-yellow-400">$${x.d}</p></button>`).join('')}
+      </div><button onclick="document.getElementById('purchaseModal').remove()" class="w-full mt-4 py-3 text-gray-400">إلغاء</button></div>`;
+      document.body.appendChild(m);
+    }
+    async function createBTCPayment(dollars, points) {
+      const res = await fetch('/api/create-payment',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:currentUser.userId,dollars})});
+      const d = await res.json(); const m=document.getElementById('purchaseModal');
+      m.innerHTML=`<div class="bg-gray-800 rounded-2xl p-6 max-w-md w-full"><h3 class="text-2xl font-bold mb-4 text-center">📱 ادفع بالبتكوين</h3><div class="bg-white p-4 rounded-xl mb-4 flex justify-center"><img src="${d.qrCode}" class="w-48 h-48"></div><div class="bg-gray-900 p-3 rounded-lg mb-3"><p class="text-xs text-gray-400">المبلغ:</p><p class="font-mono text-sm text-yellow-400">${d.btcAmount} BTC</p></div><div class="bg-gray-900 p-3 rounded-lg mb-3"><p class="text-xs text-gray-400">العنوان:</p><p class="font-mono text-xs break-all">${d.btcAddress}</p></div><button onclick="confirmPayment(${points})" class="w-full bg-green-600 hover:bg-green-700 py-3 rounded-xl font-bold">✅ لقد دفعت - تأكيد</button><button onclick="document.getElementById('purchaseModal').remove()" class="w-full mt-2 py-2 text-gray-400 text-sm">إلغاء</button></div>`;
+    }
+    async function confirmPayment(points) {
+      const res = await fetch('/api/confirm-payment/last',{method:'POST'}); const d = await res.json();
+      document.getElementById('purchaseModal').remove(); showNotification(`✅ تم إضافة ${points} نقطة!`); renderWallet();
+    }
+    function showGiftModal() {
+      const m=document.createElement('div'); m.id='giftModal'; m.className='fixed inset-0 bg-black/70 flex items-center justify-center z-50 p-4';
+      m.innerHTML=`<div class="bg-gray-800 rounded-2xl p-6 max-w-md w-full"><h3 class="text-2xl font-bold mb-4">🎁 إرسال هدية</h3><input id="giftUsername" type="text" placeholder="اسم المستخدم" class="w-full bg-gray-700 rounded-lg px-4 py-3 mb-3"><input id="giftAmount" type="number" placeholder="عدد النقاط" min="1" class="w-full bg-gray-700 rounded-lg px-4 py-3 mb-4"><button onclick="sendGift()" class="w-full bg-purple-600 hover:bg-purple-700 py-3 rounded-xl font-bold">إرسال</button><button onclick="document.getElementById('giftModal').remove()" class="w-full mt-2 py-2 text-gray-400">إلغاء</button></div>`;
+      document.body.appendChild(m);
+    }
+    async function sendGift() {
+      const u=document.getElementById('giftUsername').value, a=parseInt(document.getElementById('giftAmount').value);
+      if(!u||!a)return showNotification('❌ أدخل البيانات');
+      const res=await fetch('/api/send-gift',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({senderId:currentUser.userId,receiverUsername:u,amount:a})});
+      const d=await res.json(); if(d.error){showNotification('❌ '+d.error);}else{document.getElementById('giftModal').remove();showNotification(`🎁 تم إرسال ${a} نقطة إلى ${u}`);renderWallet();}
+    }
+    async function purchaseFeature(name,cost,days) {
+      const res=await fetch('/api/purchase-feature',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({userId:currentUser.userId,featureName:name,cost,durationDays:days})});
+      const d=await res.json(); if(d.error){showNotification('❌ '+d.error);}else{showNotification(`✨ تم تفعيل: ${name}`);renderWallet();}
+    }
+    function showNotification(msg){ const e=document.getElementById('notification'); e.textContent=msg; e.classList.remove('hidden'); setTimeout(()=>e.classList.add('hidden'),3000); }
+  </script>
+</body>
+</html>
